@@ -1,8 +1,15 @@
 // service-worker.js
 
+importScripts("./version.js");
+
 const SOUNDFONT_GM = "./soundfonts/GeneralUserGS.sf3"; // General Midi soundfont
 const SOUNTFONT_SPECIAL ="./soundfonts/Choir_practice.sf2"; //special soundfont
-const CACHE_NAME = "v11";
+// Cache storage is shared by all apps of the same origin, so this app's caches carry its own prefix.
+const CACHE_PREFIX = "choir-practice-midi-player-";
+const CACHE_NAME = `${CACHE_PREFIX}${self.APP_VERSION}`;
+// Up to release v3.0.1 the caches were named after the version alone (v11, v10.0rc5, v7.91s). They are
+// still this app's: their settings are copied, and they are deleted.
+const UNPREFIXED_CACHE_NAME = /^v\d+(\.\d+)?(rc\d+|[a-z])?$/;
 
 // Resolves when the activate phase (which migrates settings from the previous
 // versioned cache into CACHE_NAME) has finished. A page can load while a new
@@ -61,7 +68,7 @@ const putInCache = async (request, response) => {
     } catch (error) {
       // If the network request failed,
       // get the fallback response from the cache.
-      const fallbackResponse = await caches.match(fallbackUrl);
+      const fallbackResponse = await cache.match(fallbackUrl);
       if (fallbackResponse) {
         return fallbackResponse;
       }
@@ -171,6 +178,16 @@ const putInCache = async (request, response) => {
           });
         })
         .catch(() => {return Promise.resolve(undefined);}),
+      caches.open(CACHE_NAME)
+        .then((cache) => {
+          return fetch('./version.js', {cache: "reload"}).then((response) => {
+            if (!response.ok) {
+              throw new TypeError("bad response status");
+            }
+            return cache.put('./version.js', response);
+          });
+        })
+        .catch(() => {return Promise.resolve(undefined);}),
 	    caches.open(CACHE_NAME)
         .then((cache) => {
           return fetch('./dedicated-worker.js', {cache: "reload"}).then((response) => {
@@ -209,14 +226,17 @@ const putInCache = async (request, response) => {
 
   self.addEventListener("activate", (event) => {
     const activation = (async () => {
-        const cacheWhitelist = [CACHE_NAME];
-        const cacheNames = await caches.keys();
-        const oldCacheNames = cacheNames
-            .filter(name => !cacheWhitelist.includes(name))
-            .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))); // oldest first so newest settings win
+        const versionOf = (name) => name.replace(CACHE_PREFIX, "").slice(1);
+        const isPrefixed = (name) => name.startsWith(CACHE_PREFIX);
+        const oldCacheNames = (await caches.keys())
+            .filter(name => name !== CACHE_NAME && (isPrefixed(name) || UNPREFIXED_CACHE_NAME.test(name)))
+            // Oldest first so newest settings win: the unprefixed caches are older than the others.
+            .sort((a, b) => isPrefixed(a) - isPrefixed(b)
+                || versionOf(a).localeCompare(versionOf(b), undefined, { numeric: true }));
 
         for (const oldCacheName of oldCacheNames) {
-            if (Number(oldCacheName.slice(1)) <= 7.0) continue; // settings of caches <=7.0 are not compatible
+            // settings of the unprefixed caches <=v7.0 are not compatible
+            if (!isPrefixed(oldCacheName) && parseFloat(versionOf(oldCacheName)) <= 7.0) continue;
             const oldCache = await caches.open(oldCacheName);
             const requests = await oldCache.keys();
             const settingsRequests = requests.filter(req => req.url.includes('/settings/'));
